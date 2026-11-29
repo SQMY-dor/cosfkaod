@@ -29,6 +29,14 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
  *    to classic (0), put 2 back and tell the wallpaper side. An official one-shot
  *    theme that sets 1 (灵感接续) is left alone.
  *
+ * 3) com.android.systemui (系统界面 17.99.02+): SmoothTransitionController
+ *    .shouldWindowBeTransparent() decides whether the AOD window is see-through
+ *    so the lock wallpaper can fade/dim into panoramic AOD and back. It only
+ *    returns true for the gallery/graffiti clock styles or a third-party
+ *    one-shot service, so with a third-party lock style panoramic shows up
+ *    without the transition and the brightness animation. When panoramic AOD
+ *    is the current mode (aodType 2 + switch on, not super power saving), force true.
+ *
  * Panoramic only dims the current lock wallpaper; nothing paid is touched.
  */
 public class HookEntry implements IXposedHookLoadPackage {
@@ -37,6 +45,7 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static final boolean VERBOSE = true;
 
     private static final String AOD_PKG = "com.oplus.aod";
+    private static final String SYSUI_PKG = "com.android.systemui";
     private static final String KEY_STATE = "Setting_AodState";
     private static final int STATE_CLASSIC = 0;
     private static final int STATE_PANORAMIC = 2;
@@ -54,6 +63,9 @@ public class HookEntry implements IXposedHookLoadPackage {
         if (AOD_PKG.equals(pkg)) {
             XposedBridge.log(TAG + ": loaded into " + pkg);
             hookAodGate(lp.classLoader);
+        } else if (SYSUI_PKG.equals(pkg) && SYSUI_PKG.equals(lp.processName)) {
+            XposedBridge.log(TAG + ": loaded into " + pkg);
+            hookSystemUiTransition(lp.classLoader);
         } else if ("com.heytap.themestore".equals(pkg) || "com.oplus.themestore".equals(pkg)) {
             XposedBridge.log(TAG + ": loaded into " + pkg + " / " + lp.processName);
             hookStoreAodStep(lp.classLoader);
@@ -82,6 +94,48 @@ public class HookEntry implements IXposedHookLoadPackage {
             }
         });
         XposedBridge.log(TAG + ": hooked Y2.a.k (third-party panoramic gate)");
+    }
+
+    // ------------------------------------------------------- com.android.systemui
+
+    private static void hookSystemUiTransition(ClassLoader cl) {
+        Class<?> c = XposedHelpers.findClassIfExists("com.oplus.systemui.aod.display.SmoothTransitionController", cl);
+        if (c == null) {
+            XposedBridge.log(TAG + ": SmoothTransitionController not found - systemui side not hooked");
+            return;
+        }
+        Method m = XposedHelpers.findMethodExactIfExists(c, "shouldWindowBeTransparent");
+        if (m == null || m.getReturnType() != boolean.class
+                || XposedHelpers.findMethodExactIfExists(c, "isPanoramicAod") == null) {
+            XposedBridge.log(TAG + ": shouldWindowBeTransparent/isPanoramicAod not found - systemui side not hooked");
+            return;
+        }
+        final ClassLoader loader = cl;
+        XposedBridge.hookMethod(m, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (Boolean.TRUE.equals(p.getResult())) return;
+                try {
+                    if (!(Boolean) XposedHelpers.callMethod(p.thisObject, "isPanoramicAod")) return;
+                    if (isSuperPowerSave(loader)) return;
+                    if (VERBOSE) log("systemui: panoramic AOD, window transparent false -> true");
+                    p.setResult(Boolean.TRUE);
+                } catch (Throwable t) {
+                    log("systemui hook error: " + t);
+                }
+            }
+        });
+        XposedBridge.log(TAG + ": hooked SmoothTransitionController.shouldWindowBeTransparent (panoramic transition)");
+    }
+
+    private static boolean isSuperPowerSave(ClassLoader cl) {
+        try {
+            Class<?> o = XposedHelpers.findClass("com.oplus.systemui.qs.observer.SuperPowerSaveSettingsObserver", cl);
+            Object comp = XposedHelpers.getStaticObjectField(o, "Companion");
+            Object inst = XposedHelpers.callMethod(comp, "getInstance");
+            return XposedHelpers.getBooleanField(inst, "isSuperPowerSaveState");
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     // ------------------------------------------------------------- theme store

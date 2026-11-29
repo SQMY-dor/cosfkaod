@@ -2,6 +2,7 @@
 <resources>
     <string-array name="xposed_scope">
         <item>com.oplus.aod</item>
+        <item>com.android.systemui</item>
         <item>com.heytap.themestore</item>
         <item>com.oplus.themestore</item>
     </string-array>
